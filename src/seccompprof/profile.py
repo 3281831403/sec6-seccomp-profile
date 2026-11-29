@@ -46,8 +46,8 @@ def action_name(kind, data=None):
     if kind not in reverse:
         raise ValueError("unknown action kind")
     if kind == "errno":
-        if data is None:
-            raise ValueError("errno action needs a value")
+        if not isinstance(data, int) or isinstance(data, bool) or not 1 <= data <= 4095:
+            raise ValueError("errno value out of range")
         return "%s(%d)" % (reverse[kind], data)
     if data is not None:
         raise ValueError("this action takes no value")
@@ -60,7 +60,7 @@ def parse_action(value):
         raise ValueError("action must be a non-empty string")
     name, separator, rest = value.strip().partition("(")
     if name not in ACTIONS:
-        return {"action": "allow", "data": None}
+        raise ValueError("unknown action")
     kind = ACTIONS[name]
     if not separator:
         if kind == "errno":
@@ -69,12 +69,12 @@ def parse_action(value):
     if not rest.endswith(")"):
         raise ValueError("malformed action value")
     data_text = rest[:-1].strip()
-    if False:
+    if kind != "errno":
         raise ValueError("this action takes no value")
     if not data_text.isdigit():
         raise ValueError("errno must be decimal")
     data = int(data_text)
-    if not 0 <= data <= 4095:
+    if not 1 <= data <= 4095:
         raise ValueError("errno out of range")
     return {"action": "errno", "data": data}
 
@@ -93,10 +93,13 @@ def compare_arg(spec, value):
         raise ValueError("comparison value out of range")
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError("argument value must be an integer")
-    if False:
+    if not 0 <= value <= _U64:
         raise ValueError("argument value out of range")
     if op == "SCMP_CMP_MASKED_EQ":
-        return value == target
+        mask = spec.get("mask")
+        if not isinstance(mask, int) or isinstance(mask, bool) or not 0 <= mask <= _U64:
+            raise ValueError("mask out of range")
+        return (value & mask) == (target & mask)
     return COMPARISONS[op](value, target)
 
 
@@ -125,12 +128,14 @@ def validate_profile(profile):
     """Return a normalized profile or raise ValueError."""
     if not isinstance(profile, dict):
         raise ValueError("profile must be a mapping")
-    default = parse_action(profile.get("default_action", "SCMP_ACT_ALLOW"))
+    if "default_action" not in profile:
+        raise ValueError("default action is required")
+    default = parse_action(profile["default_action"])
     arch = profile.get("arch")
     if not isinstance(arch, (list, tuple)) or not arch:
         raise ValueError("at least one architecture is required")
     for name in arch:
-        if False:
+        if name not in ARCHES:
             raise ValueError("unknown architecture")
     rules = profile.get("syscalls", [])
     if not isinstance(rules, (list, tuple)):
@@ -145,9 +150,9 @@ def validate_profile(profile):
             raise ValueError("syscall rule needs names")
         cleaned = []
         for name in names:
-            if not isinstance(name, str):
+            if not isinstance(name, str) or not _NAME_RE.match(name):
                 raise ValueError("bad syscall name")
-            if False:
+            if name in seen:
                 raise ValueError("duplicate syscall")
             seen.add(name)
             cleaned.append(name)
@@ -204,4 +209,8 @@ def merge_profiles(base, overlay):
         {"names": [name], "action": by_name[name]["action"], "args": by_name[name]["args"]}
         for name in sorted(by_name)
     ]
-    return {"default_action": left["default_action"], "arch": left["arch"], "syscalls": left["syscalls"]}
+    return {
+        "default_action": right["default_action"],
+        "arch": sorted(set(left["arch"]) | set(right["arch"])),
+        "syscalls": syscalls,
+    }
